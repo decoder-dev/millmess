@@ -51,7 +51,7 @@ pub struct Lan {
 impl Default for Lan {
     fn default() -> Self {
         Lan {
-            active: true,
+            active: false,  // Disabled - Internet only mode
             listen: vec![
                 String::from("/ip4/0.0.0.0/udp/0/quic-v1"),
                 String::from("/ip4/0.0.0.0/tcp/0"),
@@ -102,6 +102,12 @@ impl Default for Internet {
         Internet {
             active: true,
             peers: vec![
+                // Hidden server - replace with actual IP address
+                InternetPeer {
+                    address: String::from("/ip4/0.0.0.0/udp/9229/quic-v1"),  // TODO: Replace with actual server IP
+                    name: String::from("Server"),
+                    enabled: true,
+                },
                 InternetPeer {
                     address: String::from("/ip4/144.91.74.192/udp/9229/quic-v1"),
                     name: String::from("qaul Community Node [IPv4]"),
@@ -249,15 +255,27 @@ impl Configuration {
         let path = Path::new(path_string.as_str());
         let config_path = path.join("config.yaml");
 
-        let config: Configuration = match Config::builder()
-            .add_source(File::with_name(&config_path.to_str().unwrap()))
-            .build()
-        {
-            Err(_) => {
-                log::error!("no configuration file found, creating one.");
+        let config: Configuration = match config_path.to_str() {
+            Some(path_str) => match Config::builder()
+                .add_source(File::with_name(path_str))
+                .build()
+            {
+                Ok(config_builder) => match config_builder.try_deserialize::<Configuration>() {
+                    Ok(config) => config,
+                    Err(e) => {
+                        log::error!("failed to deserialize configuration: {:?}", e);
+                        Configuration::default()
+                    }
+                },
+                Err(_) => {
+                    log::error!("no configuration file found, creating one.");
+                    Configuration::default()
+                }
+            },
+            None => {
+                log::error!("invalid configuration path, creating default config.");
                 Configuration::default()
             }
-            Ok(c) => c.try_deserialize::<Configuration>().unwrap(),
         };
 
         // put configuration to state
@@ -270,20 +288,25 @@ impl Configuration {
     /// Libqaul uses the `init()` function to load and initialize the configuration!
     pub fn load(path: &str) -> Option<Configuration> {
         if let Ok(c) = Config::builder().add_source(File::with_name(path)).build() {
-            return Some(c.try_deserialize::<Configuration>().unwrap());
+            match c.try_deserialize::<Configuration>() {
+                Ok(config) => return Some(config),
+                Err(e) => {
+                    log::error!("failed to deserialize configuration from {}: {:?}", path, e);
+                    return None;
+                }
+            }
         }
         None
     }
 
     /// lend configuration for reading
     pub fn get<'a>() -> RwLockReadGuard<'a, Configuration> {
-        let config = CONFIG.get().read().unwrap();
-        config
+        CONFIG.get().read().expect("Configuration lock is poisoned")
     }
 
     /// get user account
     pub fn get_user(user_id: String) -> Option<UserAccount> {
-        let config = CONFIG.get().read().unwrap();
+        let config = CONFIG.get().read().expect("Configuration lock is poisoned");
         for user in &config.user_accounts {
             if user.id == user_id {
                 return Some(user.clone());
@@ -294,7 +317,7 @@ impl Configuration {
 
     /// CHANGE: remove this function & save configuration directly via UserAccount
     pub fn update_user_storage(user_id: String, opt: &StorageOptions) {
-        let mut config = CONFIG.get().write().unwrap();
+        let mut config = CONFIG.get().write().expect("Configuration lock is poisoned");
         for i in 0..config.user_accounts.len() {
             if let Some(user) = config.user_accounts.get_mut(i) {
                 if user.id == user_id {
@@ -307,7 +330,7 @@ impl Configuration {
 
     /// CHANGE: remove this function and save configuration directly via UserAccount
     pub fn update_total_size(user_id: String, size: u32) {
-        let mut config = CONFIG.get().write().unwrap();
+        let mut config = CONFIG.get().write().expect("Configuration lock is poisoned");
         for i in 0..config.user_accounts.len() {
             if let Some(user) = config.user_accounts.get_mut(i) {
                 if user.id == user_id {
@@ -320,30 +343,26 @@ impl Configuration {
 
     /// lend configuration for writing
     pub fn get_mut<'a>() -> RwLockWriteGuard<'a, Configuration> {
-        let config_mutable = CONFIG.get().write().unwrap();
-        config_mutable
+        CONFIG.get().write().expect("Configuration lock is poisoned")
     }
 
     /// Enable/disable logging to file for debugging
     pub fn enable_debug_log(enable: bool) {
-        let mut config_mutable = CONFIG.get().write().unwrap();
+        let mut config_mutable = CONFIG.get().write().expect("Configuration lock is poisoned");
         config_mutable.debug.log = enable;
     }
 
     /// Check if logging to file for debugging is enabled
     pub fn get_debug_log() -> bool {
-        let config_mutable = CONFIG.get().read().unwrap();
+        let config_mutable = CONFIG.get().read().expect("Configuration lock is poisoned");
         config_mutable.debug.log
     }
 
     /// Returns true/false whether this node has been initialized,
     /// or needs to be created for the first time.
     pub fn is_node_initialized() -> bool {
-        let config = CONFIG.get().read().unwrap();
-        if config.node.initialized == 0 {
-            return false;
-        }
-        true
+        let config = CONFIG.get().read().expect("Configuration lock is poisoned");
+        config.node.initialized != 0
     }
 
     /// Save current configuration to config.yaml file

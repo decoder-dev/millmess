@@ -85,18 +85,25 @@ impl Connections {
     pub async fn init() -> Connections {
         // get node keys
         let node_keys = Node::get_keys();
+        let config = Configuration::get();
 
-        // initialize Lan module
-        let lan = Lan::init(&node_keys).await;
+        // initialize Lan module only if active
+        let lan = if config.lan.active {
+            Some(Lan::init(&node_keys).await)
+        } else {
+            None
+        };
 
         // initialize Internet overlay module
         let internet = Internet::init(&node_keys).await;
 
-        // initialize BLE  module
-        Ble::init();
+        // initialize BLE module only if LAN is active (BLE is typically used with LAN)
+        if config.lan.active {
+            Ble::init();
+        }
 
         let conn = Connections {
-            lan: Some(lan),
+            lan,
             internet: Some(internet),
         };
 
@@ -235,9 +242,10 @@ impl Connections {
                         if let Some(peer_id) =
                             Internet::peerid_from_address(nodes_entry.address.clone())
                         {
-                            let internet = internet_opt.unwrap();
-                            if internet.swarm.is_connected(&peer_id) {
-                                if let Err(_) = internet.swarm.disconnect_peer_id(peer_id) {}
+                            if let Some(internet) = internet_opt {
+                                if internet.swarm.is_connected(&peer_id) {
+                                    if let Err(_) = internet.swarm.disconnect_peer_id(peer_id) {}
+                                }
                             }
                         }
 
@@ -283,9 +291,9 @@ impl Connections {
                         Configuration::save();
 
                         if info == proto::Info::StateSuccess && changed_state == true {
-                            let internet = internet_opt.unwrap();
-                            // already has connection history, we simply handle banned peer list
-                            if nodes_entry.enabled == false {
+                            if let Some(internet) = internet_opt {
+                                // already has connection history, we simply handle banned peer list
+                                if nodes_entry.enabled == false {
                                 if let Some(peer_id) =
                                     Internet::peerid_from_address(nodes_entry.address.clone())
                                 {
@@ -306,8 +314,14 @@ impl Connections {
                                         Multiaddr,
                                         libp2p::multiaddr::Error,
                                     > = nodes_entry.address.clone().parse();
-                                    let address = address_result.unwrap();
-                                    Internet::peer_dial(address, &mut internet.swarm);
+                                    match address_result {
+                                        Ok(address) => {
+                                            Internet::peer_dial(address, &mut internet.swarm);
+                                        }
+                                        Err(e) => {
+                                            log::error!("Failed to parse address for connection: {:?}", e);
+                                        }
+                                    }
                                 }
                             }
                         }
